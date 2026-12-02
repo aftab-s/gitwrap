@@ -65,13 +65,35 @@ export function readCookie(request: Request, name: string): string | undefined {
   return undefined;
 }
 
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
+
+export function getRequestOrigin(request: Request): string {
+  const rawHost = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? new URL(request.url).host;
+  const host = rawHost.split(',')[0].trim();
+  const isLocal = LOCAL_HOST_RE.test(host);
+  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim() ?? (isLocal ? 'http' : 'https');
+  return `${proto}://${host}`;
+}
+
 /** Public origin of this deployment, e.g. https://www.gitwrap.tech or http://localhost:3000 */
 export function getOrigin(request: Request): string {
-  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, '');
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host') ?? new URL(request.url).host;
-  const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
-  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0] ?? (isLocal ? 'http' : 'https');
-  return `${proto}://${host}`;
+  const reqOrigin = getRequestOrigin(request);
+  const isReqLocal = LOCAL_HOST_RE.test(new URL(reqOrigin).host);
+  const envOrigin = process.env.APP_URL?.trim().replace(/\/$/, '');
+
+  if (envOrigin) {
+    try {
+      const envHost = new URL(envOrigin).host;
+      // Never let a leftover local APP_URL (e.g. http://localhost:3000) hijack a live deployment
+      if (isReqLocal || !LOCAL_HOST_RE.test(envHost)) {
+        return envOrigin;
+      }
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  return reqOrigin;
 }
 
 function cookie(request: Request, name: string, value: string, maxAge: number): string {
@@ -126,7 +148,11 @@ export function json(body: unknown, init: { status?: number; headers?: Record<st
 }
 
 export function redirect(location: string, setCookies: string[] = []): Response {
-  const headers = new Headers({ location, 'cache-control': 'no-store' });
+  const headers = new Headers({
+    location,
+    'cache-control': 'no-store',
+    'x-robots-tag': 'noindex, nofollow',
+  });
   setCookies.forEach((c) => headers.append('set-cookie', c));
   return new Response(null, { status: 302, headers });
 }
